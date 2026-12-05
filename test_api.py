@@ -302,3 +302,31 @@ def test_expense_creation_uses_default_date_and_validates_key_length(client):
 
     assert rejected.status_code == 400
     assert rejected.get_json()["error"]["code"] == "invalid_idempotency_key"
+
+def test_multiple_login_sessions_remain_valid(client):
+    # Register a user and get the first token.
+    first_auth = register(client, "sessions@example.com")
+
+    # Login again using the correct default password.
+    login_response = client.post(
+        "/login",
+        json={
+            "email": "sessions@example.com",
+            "password": "correct horse",
+        },
+    )
+
+    assert login_response.status_code == 200
+
+    second_token = login_response.get_json()["token"]
+    second_auth = {"Authorization": f"Bearer {second_token}"}
+
+    # Each login should generate a different token.
+    assert first_auth["Authorization"] != second_auth["Authorization"]
+
+    # Both tokens should still allow access.
+    first_response = client.get("/expenses", headers=first_auth)
+    second_response = client.get("/expenses", headers=second_auth)
+
+    assert first_response.status_code == 200
+    assert second_response.status_code == 200
