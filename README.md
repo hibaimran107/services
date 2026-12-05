@@ -3,13 +3,13 @@
 A small JSON API for keeping a personal list of expenses. Each person has an account and sees
 only their own rows. Creating an expense is safe to retry.
 
-- **Live:** `https://https://hibaimran107.pythonanywhere.com` &nbsp;·&nbsp; **Repo:** `https://github.com/hibaimran107/services`
-- Stack: Python 3.12, Flask, SQLite (WAL), gunicorn. No secrets are needed to run it (see below).
+- **Live:** `https://hibaimran107.pythonanywhere.com` &nbsp;·&nbsp; **Repo:** `https://github.com/hibaimran107/services`
+- Stack: Python 3.11+, Flask, SQLite (WAL), gunicorn. No secrets are needed to run it (see below).
 
 ## Try it
 
 ```bash
-BASE=https://YOUR-APP-URL
+BASE=https://hibaimran107.pythonanywhere.com
 
 # 1. Create an account. The response contains your token.
 curl -X POST $BASE/register -H 'Content-Type: application/json' \
@@ -109,6 +109,8 @@ Configuration (all optional): `DATABASE_PATH` (default `data/expenses.db`), `POR
 
 ## Deploy
 
+Deployed on PythonAnywhere (free plan), with SQLite on its persistent disk.
+
 The `Dockerfile` runs gunicorn on `$PORT`, so any container host works. The only state is the SQLite
 file at `DATABASE_PATH` (default `/data/expenses.db` in the image), which **must sit on a persistent
 volume**, otherwise data disappears on every redeploy.
@@ -123,7 +125,7 @@ fly deploy
 **Render:** New → Web Service → connect the repo → Docker. Add a Disk mounted at `/data` (paid plans only;
 on the free plan the data is wiped on restart, fine for a demo, not for real use).
 
-Deployed on PythonAnywhere (free plan), with SQLite on its persistent disk.
+
 
 ## Secrets
 
