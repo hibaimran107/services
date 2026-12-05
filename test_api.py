@@ -178,3 +178,59 @@ def test_tokens_and_passwords_are_not_stored_in_plaintext(tmp_path):
     db = sqlite3.connect(path)
     dump = "\n".join(str(r) for t in ("users", "tokens") for r in db.execute(f"SELECT * FROM {t}"))
     assert token not in dump and "plain-text-pw" not in dump
+
+def test_expense_list_is_sorted_newest_first_and_respects_limit(client):
+    registered = client.post(
+        "/register",
+        json={"email": "listtest@example.com", "password": "password123"}
+    )
+    token = registered.get_json()["token"]
+    auth = {"Authorization": f"Bearer {token}"}
+
+    expenses = [
+        ("Old expense", "2025-01-10"),
+        ("Newer expense", "2025-03-10"),
+        ("Same date later ID", "2025-03-10"),
+    ]
+
+    for index, (description, paid_on) in enumerate(expenses):
+        response = client.post(
+            "/expenses",
+            json={
+                "description": description,
+                "amount_cents": 1000,
+                "paid_on": paid_on,
+            },
+            headers={
+                **auth,
+                "Idempotency-Key": f"list-test-{index}",
+            },
+        )
+        assert response.status_code == 201
+
+    response = client.get("/expenses?limit=2", headers=auth)
+
+    assert response.status_code == 200
+    data = response.get_json()
+
+    assert len(data) == 2
+    assert [item["description"] for item in data] == [
+        "Same date later ID",
+        "Newer expense",
+    ]
+
+
+def test_expense_list_limit_boundary(client):
+    registered = client.post(
+        "/register",
+        json={"email": "limitest@example.com", "password": "password123"}
+    )
+    token = registered.get_json()["token"]
+    auth = {"Authorization": f"Bearer {token}"}
+
+    accepted = client.get("/expenses?limit=200", headers=auth)
+    assert accepted.status_code == 200
+
+    rejected = client.get("/expenses?limit=201", headers=auth)
+    assert rejected.status_code == 422
+
