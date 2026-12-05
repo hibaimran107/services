@@ -234,3 +234,26 @@ def test_expense_list_limit_boundary(client):
     rejected = client.get("/expenses?limit=201", headers=auth)
     assert rejected.status_code == 422
 
+
+def test_registration_and_login_normalize_email(client):
+    registered = client.post(
+        "/register",
+        json={
+            "email": "  MixedCase@Example.com  ",
+            "password": "password123",
+        },
+    )
+
+    assert registered.status_code == 201
+    assert registered.get_json()["email"] == "mixedcase@example.com"
+
+    logged_in = client.post(
+        "/login",
+        json={
+            "email": " MIXEDCASE@EXAMPLE.COM ",
+            "password": "password123",
+        },
+    )
+
+    assert logged_in.status_code == 200
+    assert logged_in.get_json()["token"]
