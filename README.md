@@ -1,139 +1,531 @@
-# Expense API
+# Expense Management REST API
 
-A small JSON API for keeping a personal list of expenses. Each person has an account and sees
-only their own rows. Creating an expense is safe to retry.
+A secure, multi-user Expense Management REST API built with Python, Flask, and SQLite. The API allows users to create accounts, authenticate, add expenses, view their personal expense records, and delete expenses. It also supports retry-safe expense creation using idempotency keys to prevent duplicate transactions.
 
-- **Live:** `https://hibaimran107.pythonanywhere.com` &nbsp;·&nbsp; **Repo:** `https://github.com/hibaimran107/services`
-- Stack: Python 3.11+, Flask, SQLite (WAL), gunicorn. No secrets are needed to run it (see below).
+**Live API:** https://hibaimran107.pythonanywhere.com  
+**GitHub Repository:** https://github.com/hibaimran107/services
 
-## Try it
+## 1. Technologies Used
 
-```bash
-BASE=https://hibaimran107.pythonanywhere.com
+- Python 3.11+
+- Flask 3.0+
+- SQLite
+- Gunicorn 22.0+
+- Pytest 8.0+
+- Docker
 
-# 1. Create an account. The response contains your token.
-curl -X POST $BASE/register -H 'Content-Type: application/json' \
-     -d '{"email":"you@example.com","password":"at-least-8-chars"}'
+## 2. Features
 
-# 2. Create an expense. Idempotency-Key is required; use a fresh UUID per new expense.
-curl -X POST $BASE/expenses -H "Authorization: Bearer $TOKEN" \
-     -H 'Idempotency-Key: 6f1c2a9e-0001' -H 'Content-Type: application/json' \
-     -d '{"description":"Lunch","amount_cents":1250,"paid_on":"2026-11-14"}'
+- User registration and login.
+- Secure password hashing using Werkzeug.
+- Bearer token authentication.
+- User-specific expense access.
+- Create, retrieve, list, and delete expenses.
+- Idempotency handling to prevent duplicate expense creation.
+- Input validation and structured JSON error responses.
+- SQLite database with Write-Ahead Logging (WAL).
+- Automated API testing.
 
-# 3. Send the exact same request again: same response, header "Idempotent-Replayed: true", still one row.
+## 3. Data Model
 
-# 4. List yours.
-curl $BASE/expenses -H "Authorization: Bearer $TOKEN"
-```
+The application uses SQLite and contains four main database tables.
 
-| Method & path | Auth | Purpose |
+### Users
+
+Stores registered user accounts.
+
+| Field | Type | Description |
 |---|---|---|
-| `GET /health` | no | liveness |
-| `POST /register` | no | `{email, password}` → `201 {id, email, token}` |
-| `POST /login` | no | `{email, password}` → `{token}` |
-| `POST /expenses` | yes | `{description, amount_cents, paid_on?}` + `Idempotency-Key` header |
-| `GET /expenses?limit=50` | yes | your expenses, newest first |
-| `GET /expenses/<id>` | yes | one of your expenses |
-| `DELETE /expenses/<id>` | yes | delete one of your expenses |
+| id | INTEGER | Primary key |
+| email | TEXT | Unique user email |
+| password_hash | TEXT | Hashed password |
+| created_at | TEXT | Account creation timestamp |
 
-Amounts are integer cents, never floats.
+### Tokens
 
-## Accounts and isolation
+Stores hashed authentication tokens.
 
-Passwords are hashed with scrypt (Werkzeug). Tokens are random 256-bit strings; only their SHA-256 is
-stored, so a leaked database does not leak usable tokens. That is also why there is no signing secret to
-configure or commit.
+| Field | Type | Description |
+|---|---|---|
+| token_hash | TEXT | SHA-256 hash of the token (Primary Key) |
+| user_id | INTEGER | Foreign key referencing users |
+| created_at | TEXT | Token creation timestamp |
 
-- No `Authorization` header, a malformed one, or an unknown token → **401** with `WWW-Authenticate: Bearer`.
-- Every query on `expenses` filters on `user_id` taken from the token, never from the request. Asking for
-  another user's expense returns **404**, the same response as an id that does not exist, so existence is
-  not leaked.
-- Idempotency keys are scoped per user, so one user cannot replay or collide with another's.
+The original authentication token is returned to the user but is never stored directly in the database.
 
-`test_api.py::test_user_cannot_read_or_write_another_users_rows` is the proof: Alice creates an expense;
-Bob cannot read it by id, does not see it in his list, cannot delete it (404 each time), and Alice's row
-is still intact afterwards. `test_idempotency_keys_are_scoped_per_user` covers the replay side.
+### Expenses
 
-## Retry-safe write: `POST /expenses`
+Stores individual user expenses.
 
-A duplicate expense silently inflates someone's totals, and clients do retry (timeouts, double taps,
-flaky mobile networks), so this is the write that must be safe.
+| Field | Type | Description |
+|---|---|---|
+| id | INTEGER | Primary key |
+| user_id | INTEGER | Foreign key referencing users |
+| description | TEXT | Expense description |
+| amount_cents | INTEGER | Expense amount in cents |
+| paid_on | TEXT | Expense date |
+| created_at | TEXT | Record creation timestamp |
 
-**How a repeat is recognised:** by the pair **(authenticated user, `Idempotency-Key` header)**. The
-client picks the key and reuses it when retrying.
+### Idempotency Keys
 
-1. First request with a key: the expense is inserted and the exact response is stored with the key.
-   Both happen in one transaction.
-2. Same user, same key, same body: nothing is inserted; the **stored first response** is returned with
-   the same status (`201`) and an extra `Idempotent-Replayed: true` header.
-3. Same key, **different** body: `422 idempotency_key_reused`, so a client bug cannot silently
-   "succeed" with the wrong data.
-4. Bodies are compared as canonical JSON, so key order and whitespace do not matter.
-5. Requests that fail validation do not consume the key; fix the body and retry with the same key.
+Stores information about previously processed expense requests.
 
-Concurrent duplicates are handled too: the lookup and the insert run inside `BEGIN IMMEDIATE`, which
-takes the database write lock first, so two simultaneous identical requests cannot both see "no prior
-key". The `(user_id, key)` primary key is a second backstop. `test_concurrent_identical_requests_create_exactly_one_row`
-fires 12 at once and checks there is one row and one id. (On PostgreSQL you would rely on that primary
-key, via `INSERT ... ON CONFLICT`, in place of the write lock.)
+| Field | Type | Description |
+|---|---|---|
+| user_id | INTEGER | User who submitted the request |
+| key | TEXT | Idempotency key |
+| request_hash | TEXT | Hash of the request body |
+| status | INTEGER | Original HTTP response status |
+| response | TEXT | Original response body |
+| created_at | TEXT | Request creation timestamp |
 
-Keys are stored indefinitely in this version. A production system would expire them after e.g. 24 hours.
+The combination of user_id and key acts as the primary key.
 
-## Errors
+## 4. API Documentation
 
-Every error, including unknown routes, wrong methods and unexpected failures, has one JSON shape:
+**Base URL (Local):** `http://127.0.0.1:5000`
+
+**Base URL (Live):** `https://hibaimran107.pythonanywhere.com`
+
+All request and response bodies use JSON unless otherwise specified.
+
+### 4.1 Health Check
+
+**GET `/health`**
+
+Checks whether the API and database connection are working.
+
+Authentication: Not required.
+
+Successful response (200):
 
 ```json
-{"error": {"code": "validation_error",
-           "message": "Fix these fields and resend: description, amount_cents.",
-           "fields": [
-             {"field": "description", "problem": "required string, 1-200 characters", "got": ""},
-             {"field": "amount_cents", "problem": "required integer number of cents, from 1 to 1000000000 (e.g. 1250 for 12.50)", "got": "12"}]}}
+{
+  "status": "ok"
+}
 ```
 
-`code` is stable for programs; `message` says what to do; `fields` names each bad field, what is wrong
-with it and what was received. Statuses: `400` malformed request (bad JSON, missing `Idempotency-Key`),
-`401` credentials, `404` not found, `405` wrong method (lists allowed ones), `409` email taken,
-`422` well-formed but invalid, `500` is deliberately vague and never leaks internals.
+Possible status codes:
+- 200: Service is running.
+- 500: Internal server error.
 
-## Run locally
+### 4.2 Register User
+
+**POST `/register`**
+
+Creates a new user account and returns an authentication token.
+
+Authentication: Not required.
+
+Request body:
+
+```json
+{
+  "email": "user@example.com",
+  "password": "password123"
+}
+```
+
+Successful response (201):
+
+```json
+{
+  "id": 1,
+  "email": "user@example.com",
+  "token": "YOUR_AUTH_TOKEN"
+}
+```
+
+Possible status codes:
+- 201: Account created successfully.
+- 400: Empty or invalid JSON body.
+- 409: Email address already registered.
+- 422: Invalid email or password.
+- 500: Internal server error.
+
+### 4.3 Login User
+
+**POST `/login`**
+
+Authenticates an existing user and generates an authentication token.
+
+Authentication: Not required.
+
+Request body:
+
+```json
+{
+  "email": "user@example.com",
+  "password": "password123"
+}
+```
+
+Successful response (200):
+
+```json
+{
+  "token": "YOUR_AUTH_TOKEN"
+}
+```
+
+Possible status codes:
+- 200: Login successful.
+- 400: Empty or invalid JSON body.
+- 401: Incorrect email or password.
+- 422: Missing or invalid input fields.
+- 500: Internal server error.
+
+### 4.4 Create Expense
+
+**POST `/expenses`**
+
+Creates a new expense for the authenticated user.
+
+Authentication: Required.
+
+Headers:
+
+```http
+Authorization: Bearer YOUR_AUTH_TOKEN
+Content-Type: application/json
+Idempotency-Key: unique-request-key
+```
+
+Request body:
+
+```json
+{
+  "description": "Lunch",
+  "amount_cents": 1250,
+  "paid_on": "2026-12-05"
+}
+```
+
+The paid_on field is optional and defaults to the current date.
+
+Amounts must be positive integers in cents. For example, 1250 represents 12.50.
+
+Successful response (201):
+
+```json
+{
+  "id": 1,
+  "description": "Lunch",
+  "amount_cents": 1250,
+  "paid_on": "2026-12-05",
+  "created_at": "2026-12-05T10:00:00Z"
+}
+```
+
+Possible status codes:
+- 201: Expense created successfully.
+- 400: Invalid JSON or missing/invalid Idempotency-Key.
+- 401: Missing, malformed, or invalid authentication token.
+- 422: Invalid expense data or idempotency key reused with a different request body.
+- 500: Internal server error.
+
+**Idempotency behavior:** If the same authenticated user sends the same request again with the same Idempotency-Key, the API returns the original response instead of creating another expense. The response includes `Idempotent-Replayed: true`.
+
+### 4.5 Get All Expenses
+
+**GET `/expenses`**
+
+Retrieves expenses belonging to the authenticated user.
+
+Authentication: Required.
+
+Optional query parameter:
+- limit: Number of records to return (default: 50, maximum: 200).
+
+Example:
+
+`GET /expenses?limit=50`
+
+Successful response (200):
+
+```json
+[
+  {
+    "id": 1,
+    "description": "Lunch",
+    "amount_cents": 1250,
+    "paid_on": "2026-12-05",
+    "created_at": "2026-12-05T10:00:00Z"
+  }
+]
+```
+
+Possible status codes:
+- 200: Expenses retrieved successfully.
+- 401: Authentication failed.
+- 422: Invalid limit parameter.
+- 500: Internal server error.
+
+### 4.6 Get Single Expense
+
+**GET `/expenses/<expense_id>`**
+
+Retrieves a specific expense belonging to the authenticated user.
+
+Authentication: Required.
+
+Example:
+
+`GET /expenses/1`
+
+Successful response (200):
+
+```json
+{
+  "id": 1,
+  "description": "Lunch",
+  "amount_cents": 1250,
+  "paid_on": "2026-12-05",
+  "created_at": "2026-12-05T10:00:00Z"
+}
+```
+
+Possible status codes:
+- 200: Expense retrieved successfully.
+- 401: Authentication failed.
+- 404: Expense not found or does not belong to the user.
+- 500: Internal server error.
+
+### 4.7 Delete Expense
+
+**DELETE `/expenses/<expense_id>`**
+
+Deletes an expense belonging to the authenticated user.
+
+Authentication: Required.
+
+Example:
+
+`DELETE /expenses/1`
+
+Successful response:
+- 204: Expense deleted successfully (empty response body).
+
+Possible status codes:
+- 204: Expense deleted successfully.
+- 401: Authentication failed.
+- 404: Expense not found or does not belong to the user.
+- 500: Internal server error.
+
+### General Error Responses
+
+The API uses a consistent JSON structure for errors.
+
+Example:
+
+```json
+{
+  "error": {
+    "code": "validation_error",
+    "message": "Fix these fields and resend: amount_cents."
+  }
+}
+```
+
+Additional field-level details may be included for validation errors.
+
+General HTTP errors:
+- 400: Bad request.
+- 401: Unauthorized.
+- 404: Resource or route not found.
+- 405: Method not allowed.
+- 409: Resource conflict.
+- 422: Validation or idempotency error.
+- 500: Internal server error.
+
+## 5. Authentication and Security
+
+Protected endpoints require a Bearer token.
+
+Include the following header:
+
+```http
+Authorization: Bearer YOUR_AUTH_TOKEN
+```
+
+Security measures include:
+
+- Passwords are hashed using Werkzeug.
+- Authentication tokens are generated using secure random values.
+- Only SHA-256 token hashes are stored in the database.
+- Users can only access their own expenses.
+- Requests for another user's expense return 404 to avoid exposing resource existence.
+- SQL queries use parameterized statements.
+- Idempotency keys are scoped to individual users.
+
+## 6. Running the Project Locally
+
+### Prerequisites
+
+- Python 3.11 or later.
+- pip.
+- Git.
+- VS Code (recommended).
+
+### Step 1: Clone the repository
 
 ```bash
-python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-pytest -q                                             # 23 tests
-python app.py                                         # http://localhost:5000
+git clone https://github.com/hibaimran107/services.git
+cd services
 ```
 
-Configuration (all optional): `DATABASE_PATH` (default `data/expenses.db`), `PORT`.
+### Step 2: Create a virtual environment
 
-## Deploy
+Windows PowerShell:
 
-Deployed on PythonAnywhere (free plan), with SQLite on its persistent disk.
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+```
 
-The `Dockerfile` runs gunicorn on `$PORT`, so any container host works. The only state is the SQLite
-file at `DATABASE_PATH` (default `/data/expenses.db` in the image), which **must sit on a persistent
-volume**, otherwise data disappears on every redeploy.
+Linux/macOS:
 
-**Fly.io** (free allowance, volumes supported):
 ```bash
-fly launch --no-deploy --internal-port 8000      # accept the generated fly.toml
-fly volumes create data --size 1
-# add to fly.toml:   [mounts]  source = "data"  destination = "/data"
-fly deploy
+python3 -m venv .venv
+source .venv/bin/activate
 ```
-**Render:** New → Web Service → connect the repo → Docker. Add a Disk mounted at `/data` (paid plans only;
-on the free plan the data is wiped on restart, fine for a demo, not for real use).
 
+### Step 3: Install dependencies
 
+```bash
+python -m pip install -r requirements.txt
+```
 
-## Secrets
+### Step 4: Run the application
 
-None are committed and none are required: there is no signing key (tokens are random and stored hashed),
-no third-party API key, and the database path is the only setting. `.gitignore` excludes `.env` and
-`*.db` in case you add any later; set real secrets in your host's environment settings, never in the repo.
+```bash
+python app.py
+```
 
-## Known limits
+The database and required tables are created automatically when the application starts.
 
-No rate limiting on `/login`, no password reset or email verification, no token revocation endpoint, no
-pagination beyond `limit`. SQLite serialises writes, so this suits one small instance, not horizontal scale.
+The API will be available at:
+
+`http://127.0.0.1:5000`
+
+### Step 5: Test the API
+
+Open another terminal and run:
+
+```bash
+curl http://127.0.0.1:5000/health
+```
+
+Expected response:
+
+```json
+{
+  "status": "ok"
+}
+```
+
+### Step 6: Run automated tests
+
+```bash
+pytest -q
+```
+
+## 7. Environment Variables
+
+The application uses two optional environment variables.
+
+| Variable | Default Value | Required? | Purpose |
+|---|---|---|---|
+| DATABASE_PATH | data/expenses.db | No | Specifies the SQLite database file location |
+| PORT | 5000 | No | Specifies the application port |
+
+Both variables are optional. The application starts without configuring them.
+
+Example (Windows PowerShell):
+
+```powershell
+$env:DATABASE_PATH="data/expenses.db"
+$env:PORT="5000"
+python app.py
+```
+
+Example (Linux/macOS):
+
+```bash
+export DATABASE_PATH="data/expenses.db"
+export PORT="5000"
+python app.py
+```
+
+No API keys, external database credentials, or secret signing keys are required.
+
+## 8. Deployment
+
+The application is deployed on PythonAnywhere.
+
+Live API:
+
+https://hibaimran107.pythonanywhere.com
+
+The project also includes a Dockerfile for container-based deployment using Gunicorn.
+
+For Docker deployments, the SQLite database must be stored on a persistent volume to prevent data loss when containers restart or are redeployed.
+
+## 9. Known Limitations
+
+The current implementation has some limitations:
+
+- SQLite is suitable for small workloads but serializes database writes.
+- Login endpoints do not currently implement rate limiting.
+- Password reset and email verification are not implemented.
+- There is no token revocation or logout endpoint.
+- Expense listing supports a limit but does not provide cursor-based pagination.
+- Idempotency records are currently stored indefinitely.
+- The application does not currently support advanced expense analytics, categories, or budget management.
+
+## 10. What I Would Revisit at 10x Traffic
+
+If the application experienced ten times its current traffic, I would consider the following improvements:
+
+**1. Database Migration**
+
+I would migrate from SQLite to PostgreSQL to support higher concurrent read and write workloads, stronger transaction management, and easier scaling.
+
+**2. Database Connection Pooling**
+
+I would introduce connection pooling to reduce the overhead of repeatedly opening database connections.
+
+**3. Horizontal Scaling**
+
+I would run multiple Gunicorn application instances behind a load balancer to distribute incoming requests.
+
+**4. Caching**
+
+I would introduce Redis for frequently accessed data and suitable temporary application state.
+
+**5. Improved Pagination**
+
+I would replace the current limit-based listing with cursor-based pagination to handle large expense collections efficiently.
+
+**6. Rate Limiting**
+
+I would add rate limiting to authentication endpoints to reduce brute-force attempts and unnecessary requests.
+
+**7. Idempotency Improvements**
+
+I would introduce an expiration policy for idempotency records, such as 24 hours, and consider storing them in a scalable shared data store.
+
+**8. Monitoring and Logging**
+
+I would introduce structured logging, application monitoring, database performance tracking, and automated alerts to identify errors and performance bottlenecks.
+
+## 11. Project Goal
+
+The main goal of this project was to develop a secure and reliable REST API that demonstrates backend development concepts, including authentication, database management, CRUD operations, request validation, error handling, transaction safety, and idempotent request processing.
+
+The project also demonstrates how backend architecture can be improved to support increased traffic and future scalability.
+
+---
+
+**Author:** Hiba Imran  
+**Repository:** https://github.com/hibaimran107/services
