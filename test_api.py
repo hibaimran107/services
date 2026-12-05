@@ -257,3 +257,48 @@ def test_registration_and_login_normalize_email(client):
 
     assert logged_in.status_code == 200
     assert logged_in.get_json()["token"]
+
+
+def test_expense_creation_uses_default_date_and_validates_key_length(client):
+    from datetime import date
+
+    registered = client.post(
+        "/register",
+        json={"email": "boundary@example.com", "password": "password123"},
+    )
+    token = registered.get_json()["token"]
+    auth = {"Authorization": f"Bearer {token}"}
+
+    payload = {
+        "description": "Default date expense",
+        "amount_cents": 1500,
+    }
+
+    # A 200-character idempotency key is accepted.
+    accepted = client.post(
+        "/expenses",
+        json=payload,
+        headers={
+            **auth,
+            "Idempotency-Key": "a" * 200,
+        },
+    )
+
+    assert accepted.status_code == 201
+    assert accepted.get_json()["paid_on"] == date.today().isoformat()
+
+    # A 201-character key is rejected.
+    rejected = client.post(
+        "/expenses",
+        json={
+            "description": "Another expense",
+            "amount_cents": 1500,
+        },
+        headers={
+            **auth,
+            "Idempotency-Key": "b" * 201,
+        },
+    )
+
+    assert rejected.status_code == 400
+    assert rejected.get_json()["error"]["code"] == "invalid_idempotency_key"
