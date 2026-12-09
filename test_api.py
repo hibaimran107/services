@@ -330,3 +330,29 @@ def test_multiple_login_sessions_remain_valid(client):
 
     assert first_response.status_code == 200
     assert second_response.status_code == 200
+def test_get_expense_by_id(client):
+    auth = register(client, "get-expense@example.com")
+
+    create_response = client.post(
+        "/expenses",
+        json={
+            "description": "Lunch",
+            "amount_cents": 1500,
+        },
+        headers={
+            **auth,
+            "Idempotency-Key": "get-expense-test",
+        },
+    )
+
+    assert create_response.status_code == 201
+    expense_id = create_response.get_json()["id"]
+
+    response = client.get(
+        f"/expenses/{expense_id}",
+        headers=auth,
+    )
+
+    assert response.status_code == 200
+    assert response.get_json()["description"] == "Lunch"
+    assert response.get_json()["amount_cents"] == 1500
