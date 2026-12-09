@@ -356,3 +356,34 @@ def test_get_expense_by_id(client):
     assert response.status_code == 200
     assert response.get_json()["description"] == "Lunch"
     assert response.get_json()["amount_cents"] == 1500
+def test_delete_expense(client):
+    auth = register(client, "delete-expense@example.com")
+
+    create_response = client.post(
+        "/expenses",
+        json={
+            "description": "Dinner",
+            "amount_cents": 2000,
+        },
+        headers={
+            **auth,
+            "Idempotency-Key": "delete-expense-test",
+        },
+    )
+
+    assert create_response.status_code == 201
+    expense_id = create_response.get_json()["id"]
+
+    delete_response = client.delete(
+        f"/expenses/{expense_id}",
+        headers=auth,
+    )
+
+    assert delete_response.status_code == 204
+
+    get_response = client.get(
+        f"/expenses/{expense_id}",
+        headers=auth,
+    )
+
+    assert get_response.status_code == 404
